@@ -7,6 +7,7 @@ workflows:
       java: 17
     scripts:
       - flutter create . --platforms=android --project-name dropchat
+      - dart run flutter_launcher_icons
       - perl -pi -e 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' android/app/src/main/AndroidManifest.xml
       - flutter build apk --release
     artifacts:
@@ -18,6 +19,7 @@ workflows:
       flutter: stable
     scripts:
       - flutter create . --platforms=windows --project-name dropchat
+      - dart run flutter_launcher_icons
       - flutter build windows --release
       - cd build/windows/x64/runner/Release && 7z a ../../../../../DropChat-Windows.zip .
     artifacts:

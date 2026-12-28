@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:ui';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -16,10 +17,14 @@ final isPc = !Platform.isAndroid;
 void main() => runApp(MaterialApp(
       title: 'DropChat',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: const Color(0xFF2F5BEA)),
-      darkTheme: ThemeData(colorSchemeSeed: const Color(0xFF2F5BEA), brightness: Brightness.dark),
+      theme: mono(Brightness.light),
+      darkTheme: mono(Brightness.dark),
       home: const Chat(),
     ));
+
+ThemeData mono(Brightness b) => ThemeData(
+    colorScheme: ColorScheme.fromSeed(
+        seedColor: Colors.grey, brightness: b, dynamicSchemeVariant: DynamicSchemeVariant.monochrome));
 
 class Chat extends StatefulWidget {
   const Chat({super.key});
@@ -27,7 +32,10 @@ class Chat extends StatefulWidget {
   State<Chat> createState() => _ChatState();
 }
 
-class _ChatState extends State<Chat> {
+class _ChatState extends State<Chat> with SingleTickerProviderStateMixin {
+  late final drift = AnimationController(vsync: this, duration: const Duration(seconds: 14))..repeat(reverse: true);
+  final seen = <String>{};
+  Future<void> saving = Future.value();
   final input = TextEditingController();
   List<Map<String, dynamic>> msgs = [];
   final clients = <WebSocket>{};
@@ -137,7 +145,12 @@ class _ChatState extends State<Chat> {
     for (final c in clients) {
       c.add(data);
     }
-    await File('${dir.path}/history.json').writeAsString(data, flush: true);
+    saving = saving.then((_) async {
+      final tmp = File('${dir.path}/history.tmp');
+      await tmp.writeAsString(data, flush: true);
+      await tmp.rename('${dir.path}/history.json');
+    }).catchError((e) => toast('История не сохранена: $e'));
+    await saving;
   }
 
   // ---------- Телефон ----------
@@ -217,7 +230,12 @@ class _ChatState extends State<Chat> {
         setState(() => progress = 0);
         if (isPc) {
           final copy = File('${dir.path}/${DateTime.now().microsecondsSinceEpoch}_${safe(f.name)}');
-          await transfer(source.openRead(), copy.openWrite()..done.ignore(), size);
+          final sink = copy.openWrite();
+          try {
+            await transfer(source.openRead(), sink, size);
+          } finally {
+            await sink.close();
+          }
           await copy.length() == size ? await add('pc', text: f.name, file: copy) : toast('Ошибка копирования');
         } else {
           final q = await http.postUrl(url('/upload', {'name': f.name}));
@@ -271,29 +289,77 @@ class _ChatState extends State<Chat> {
   }
 
   // ---------- Экран ----------
+  bool get dark => Theme.of(context).brightness == Brightness.dark;
+
+  Widget glass(Widget child, {double radius = 28, EdgeInsets padding = const EdgeInsets.all(8)}) => ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+          child: Container(
+              padding: padding,
+              decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(radius),
+                  border: Border.all(color: Colors.white.withValues(alpha: dark ? .16 : .7)),
+                  gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [
+                    Colors.white.withValues(alpha: dark ? .16 : .62),
+                    Colors.white.withValues(alpha: dark ? .05 : .30),
+                  ])),
+              child: Material(type: MaterialType.transparency, child: child))));
+
+  Widget background() => RepaintBoundary(
+      child: AnimatedBuilder(
+          animation: drift,
+          builder: (_, __) {
+            final t = MediaQuery.of(context).disableAnimations ? 0.0 : Curves.easeInOut.transform(drift.value);
+            Widget blob(Color c, double x, double y) => Align(
+                alignment: Alignment(x, y),
+                child: Container(
+                    width: 520,
+                    height: 520,
+                    decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(colors: [c.withValues(alpha: .7), c.withValues(alpha: 0)]))));
+            return ColoredBox(
+                color: dark ? Colors.black : const Color(0xFFF2F2F2),
+                child: Stack(children: [
+                  blob((dark ? const Color(0xFF6E6E6E) : const Color(0xFFFFFFFF)), -1.4 + t, -1),
+                  blob((dark ? const Color(0xFF4A4A4A) : const Color(0xFF9E9E9E)), 1.4 - t, -.2 + t * .5),
+                  blob((dark ? const Color(0xFF8A8A8A) : const Color(0xFFC4C4C4)), -.8 + t * 1.4, 1.2 - t * .3),
+                ]));
+          }));
+
   void showPairing() {
-    showDialog(
+    showGeneralDialog(
         context: context,
-        builder: (ctx) => StatefulBuilder(builder: (ctx, redraw) {
-              if (ips.isEmpty) return const AlertDialog(content: Text('Компьютер не подключён к сети'));
-              final code = '${ips[ipIndex]}|$key';
-              return AlertDialog(
-                title: const Text('Отсканируйте телефоном'),
-                content: SizedBox(
-                    width: 280,
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      QrImageView(data: code, size: 240, backgroundColor: Colors.white),
-                      SelectableText(code),
-                    ])),
-                actions: [
-                  if (ips.length > 1)
-                    TextButton(
-                        onPressed: () => redraw(() => ipIndex = (ipIndex + 1) % ips.length),
-                        child: const Text('Другой адрес')),
-                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Закрыть')),
-                ],
-              );
-            }));
+        barrierDismissible: true,
+        barrierLabel: 'Закрыть',
+        transitionDuration: const Duration(milliseconds: 350),
+        transitionBuilder: (_, a, __, child) => FadeTransition(
+            opacity: a,
+            child: ScaleTransition(
+                scale: Tween(begin: .9, end: 1.0).animate(CurvedAnimation(parent: a, curve: Curves.easeOutBack)),
+                child: child)),
+        pageBuilder: (ctx, _, __) => Center(
+            child: SingleChildScrollView(
+                child: StatefulBuilder(builder: (ctx, redraw) {
+              final code = ips.isEmpty ? '' : '${ips[ipIndex]}|$key';
+              return glass(
+                  SizedBox(
+                      width: 280,
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        Text(code.isEmpty ? 'Компьютер не подключён к сети' : 'Отсканируйте телефоном',
+                            style: Theme.of(ctx).textTheme.titleMedium),
+                        const SizedBox(height: 16),
+                        if (code.isNotEmpty) QrImageView(data: code, size: 240, backgroundColor: Colors.white),
+                        if (code.isNotEmpty) SelectableText(code),
+                        if (ips.length > 1)
+                          TextButton(
+                              onPressed: () => redraw(() => ipIndex = (ipIndex + 1) % ips.length),
+                              child: const Text('Другой адрес')),
+                        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Закрыть')),
+                      ])),
+                  padding: const EdgeInsets.all(24));
+            }))));
   }
 
   Future<void> scan() async {
@@ -312,68 +378,116 @@ class _ChatState extends State<Chat> {
     if (code != null) await pair(code);
   }
 
+  Widget bubble(Map<String, dynamic> m) {
+    final mine = m['from'] == (isPc ? 'pc' : 'phone');
+    final color = mine ? (dark ? Colors.black : Colors.white) : null;
+    final radius = BorderRadius.circular(22).copyWith(
+        bottomRight: mine ? const Radius.circular(6) : null, bottomLeft: mine ? null : const Radius.circular(6));
+    return TweenAnimationBuilder<double>(
+        key: ValueKey(m['id']),
+        tween: Tween(begin: seen.add(m['id']) ? 0.0 : 1.0, end: 1.0),
+        duration: const Duration(milliseconds: 450),
+        curve: Curves.easeOutBack,
+        builder: (_, v, child) => Opacity(
+            opacity: v.clamp(0.0, 1.0),
+            child: Transform.scale(
+                scale: .85 + .15 * v, alignment: mine ? Alignment.bottomRight : Alignment.bottomLeft, child: child)),
+        child: Align(
+            alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+                constraints: const BoxConstraints(maxWidth: 420),
+                margin: const EdgeInsets.symmetric(vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(color: Colors.white.withValues(alpha: dark ? .18 : .7)),
+                    color: mine
+                        ? (dark ? Colors.white : Colors.black).withValues(alpha: .85)
+                        : Colors.white.withValues(alpha: dark ? .12 : .65)),
+                child: m['file'] == null
+                    ? SelectableText(m['text'], style: TextStyle(color: color))
+                    : InkWell(
+                        onTap: () => open(m),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(Icons.insert_drive_file_rounded, color: color),
+                          const SizedBox(width: 10),
+                          Flexible(child: Text(m['text'], style: TextStyle(color: color))),
+                        ]))))));
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!ready) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    final colors = Theme.of(context).colorScheme;
+    final online = isPc ? clients.isNotEmpty : socket != null;
     final status = isPc
-        ? (clients.isEmpty ? 'Телефон не подключён' : 'Телефон подключён')
-        : (socket == null ? 'Нет связи с компьютером' : 'Подключено');
+        ? (online ? 'Телефон подключён' : 'Телефон не подключён')
+        : (online ? 'Подключено' : 'Нет связи с компьютером');
     return Scaffold(
-      appBar: AppBar(
-        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('DropChat'),
-          Text(error ?? status, style: Theme.of(context).textTheme.bodySmall),
-        ]),
-        actions: [
-          IconButton(
-              tooltip: 'Подключить телефон',
-              onPressed: isPc ? showPairing : scan,
-              icon: Icon(isPc ? Icons.qr_code : Icons.qr_code_scanner)),
-        ],
-      ),
-      body: SafeArea(
-          child: Column(children: [
-        Expanded(
-            child: ListView.builder(
-                reverse: true,
-                padding: const EdgeInsets.all(12),
-                itemCount: msgs.length,
-                itemBuilder: (_, i) {
-                  final m = msgs[msgs.length - 1 - i];
-                  final mine = m['from'] == (isPc ? 'pc' : 'phone');
-                  return Align(
-                      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                          constraints: const BoxConstraints(maxWidth: 420),
-                          margin: const EdgeInsets.symmetric(vertical: 3),
-                          padding: const EdgeInsets.all(12),
+        body: Stack(children: [
+      Positioned.fill(child: background()),
+      SafeArea(
+          child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(children: [
+                glass(
+                    Row(children: [
+                      const SizedBox(width: 10),
+                      AnimatedContainer(
+                          duration: const Duration(milliseconds: 400),
+                          width: 10,
+                          height: 10,
                           decoration: BoxDecoration(
-                              color: mine ? colors.primaryContainer : colors.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(16)),
-                          child: m['file'] == null
-                              ? SelectableText(m['text'])
-                              : InkWell(
-                                  onTap: () => open(m),
-                                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                                    const Icon(Icons.insert_drive_file),
-                                    const SizedBox(width: 8),
-                                    Flexible(child: Text(m['text'])),
-                                  ]))));
-                })),
-        if (progress != null) LinearProgressIndicator(value: progress),
-        Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(children: [
-              IconButton(onPressed: progress == null ? attach : null, icon: const Icon(Icons.attach_file)),
-              Expanded(
-                  child: TextField(
-                      controller: input,
-                      onSubmitted: (_) => send(),
-                      decoration: const InputDecoration(hintText: 'Сообщение', border: OutlineInputBorder()))),
-              IconButton(onPressed: send, icon: const Icon(Icons.send)),
-            ])),
-      ])),
-    );
+                              shape: BoxShape.circle,
+                              color: online ? (dark ? Colors.white : Colors.black) : Colors.transparent,
+                              border: Border.all(color: dark ? Colors.white : Colors.black, width: 2))),
+                      const SizedBox(width: 12),
+                      Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('DropChat', style: Theme.of(context).textTheme.titleLarge),
+                        Text(error ?? status, style: Theme.of(context).textTheme.bodySmall),
+                      ])),
+                      IconButton.filledTonal(
+                          tooltip: 'Подключить телефон',
+                          onPressed: isPc ? showPairing : scan,
+                          icon: Icon(isPc ? Icons.qr_code_rounded : Icons.qr_code_scanner_rounded)),
+                    ])),
+                Expanded(
+                    child: msgs.isEmpty
+                        ? const Center(child: Text('Напишите сообщение или прикрепите файл'))
+                        : ListView.builder(
+                            reverse: true,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            itemCount: msgs.length,
+                            findChildIndexCallback: (k) {
+                              final i = msgs.indexWhere((m) => m['id'] == (k as ValueKey).value);
+                              return i < 0 ? null : msgs.length - 1 - i;
+                            },
+                            itemBuilder: (_, i) => bubble(msgs[msgs.length - 1 - i]))),
+                if (progress != null)
+                  Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                      child: TweenAnimationBuilder<double>(
+                          tween: Tween(end: progress!),
+                          duration: const Duration(milliseconds: 200),
+                          builder: (_, v, __) => LinearProgressIndicator(
+                              value: v, minHeight: 6, borderRadius: BorderRadius.circular(3)))),
+                glass(Row(children: [
+                  IconButton(
+                      onPressed: progress == null ? attach : null, icon: const Icon(Icons.add_rounded, size: 28)),
+                  Expanded(
+                      child: TextField(
+                          controller: input,
+                          onSubmitted: (_) => send(),
+                          decoration: const InputDecoration(hintText: 'Сообщение', border: InputBorder.none))),
+                  IconButton.filled(onPressed: send, icon: const Icon(Icons.arrow_upward_rounded)),
+                ])),
+              ]))),
+    ]));
+  }
+
+  @override
+  void dispose() {
+    drift.dispose();
+    super.dispose();
   }
 }

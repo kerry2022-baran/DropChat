@@ -412,7 +412,7 @@ class _ChatState extends State<Chat> with SingleTickerProviderStateMixin {
                           Icon(Icons.insert_drive_file_rounded, color: color),
                           const SizedBox(width: 10),
                           Flexible(child: Text(m['text'], style: TextStyle(color: color))),
-                        ]))))));
+                        ])))));
   }
 
   @override

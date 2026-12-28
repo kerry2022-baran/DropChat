@@ -1,0 +1,24 @@
+workflows:
+  android:
+    name: DropChat Android
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      java: 17
+    scripts:
+      - flutter create . --platforms=android --project-name dropchat
+      - perl -pi -e 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' android/app/src/main/AndroidManifest.xml
+      - flutter build apk --release
+    artifacts:
+      - build/app/outputs/flutter-apk/app-release.apk
+  windows:
+    name: DropChat Windows
+    instance_type: windows_x2
+    environment:
+      flutter: stable
+    scripts:
+      - flutter create . --platforms=windows --project-name dropchat
+      - flutter build windows --release
+      - cd build/windows/x64/runner/Release && 7z a ../../../../../DropChat-Windows.zip .
+    artifacts:
+      - DropChat-Windows.zip

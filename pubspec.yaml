@@ -1,0 +1,15 @@
+name: dropchat
+publish_to: none
+version: 1.0.0
+environment:
+  sdk: ^3.5.0
+dependencies:
+  flutter: {sdk: flutter}
+  file_picker: ^10.3.0
+  mobile_scanner: ^7.0.0
+  qr_flutter: ^4.1.0
+  path_provider: ^2.1.0
+  shared_preferences: ^2.3.0
+  open_filex: ^4.7.0
+flutter:
+  uses-material-design: true
